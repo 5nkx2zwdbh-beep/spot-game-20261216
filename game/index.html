@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fluff &amp; Find — Spot the Difference</title>
+<style>
+  body { margin:0; font-family: Georgia, serif; background:#2b2118; color:#f3e5cf;
+         display:flex; flex-direction:column; align-items:center; }
+  h1 { margin:14px 0 2px; font-size:34px; letter-spacing:1px; }
+  #hud { display:flex; gap:26px; font-size:19px; margin:6px 0 10px; }
+  #hud b { color:#ffcf7d; }
+  canvas { background:#f7ead2; border:6px solid #8a5a33; border-radius:10px;
+           cursor:crosshair; max-width:96vw; }
+  #bar { margin:12px 0 18px; display:flex; gap:12px; }
+  button { font:inherit; font-size:17px; padding:7px 18px; border-radius:20px;
+           border:2px solid #ffcf7d; background:#4a3421; color:#f3e5cf; cursor:pointer; }
+  button:hover { background:#6b4a2a; }
+  #msg { min-height:24px; font-style:italic; color:#ffcf7d; }
+</style>
+</head>
+<body>
+<h1>Fluff &amp; Find</h1>
+<div id="hud">
+  <span>Level <b id="level">1</b></span>
+  <span>Found <b id="found">0</b> / <b id="total">7</b></span>
+  <span>Remaining <b id="left">7</b></span>
+  <span>Time <b id="time">90</b>s</span>
+  <span>Score <b id="score">0</b></span>
+</div>
+<canvas id="game" width="1180" height="560"></canvas>
+<div id="msg">Click a difference in either picture. H = hint, R = restart level.</div>
+<div id="bar">
+  <button id="hintBtn">Hint (H)</button>
+  <button id="restartBtn">Restart (R)</button>
+  <button id="nextBtn">Next level</button>
+</div>
+<script>
+"use strict";
+// Fluff & Find: a cozy living-room spot-the-difference game.
+// The same scene is drawn twice; the right panel quietly changes
+// a handful of details. Click either panel to mark a difference.
+// Keyboard: H hint, R restart, N next level. No network, no library.
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const PANEL_W = 570, PANEL_H = 560, GAP = 40;
+const params = new URLSearchParams(location.search);
+const shot = params.get("shot");
+
+// Each difference: centre in panel coordinates, hit radius, label.
+const LEVELS = [
+  { name: "Tea Time", time: 90, diffs: [
+    { x: 128, y: 118, r: 34, what: "the clock lost its minute hand" },
+    { x: 498, y: 150, r: 40, what: "the picture turned into a moon" },
+    { x: 300, y: 330, r: 40, what: "the cat changed colour" },
+    { x: 105, y: 428, r: 34, what: "a book vanished from the shelf" },
+    { x: 520, y: 392, r: 38, what: "the lamp shade went green" },
+    { x: 238, y: 448, r: 34, what: "the teapot lost its steam" },
+    { x: 372, y: 96,  r: 30, what: "a star appeared in the window" },
+  ]},
+  { name: "Rainy Window", time: 75, diffs: [
+    { x: 128, y: 118, r: 32, what: "the clock runs backwards" },
+    { x: 498, y: 150, r: 38, what: "the picture grew a second moon" },
+    { x: 300, y: 330, r: 38, what: "the cat is wearing a scarf" },
+    { x: 105, y: 428, r: 32, what: "the red book turned blue" },
+    { x: 520, y: 392, r: 36, what: "the lamp is off" },
+    { x: 238, y: 448, r: 32, what: "the teapot became a kettle" },
+    { x: 372, y: 96,  r: 28, what: "the window star doubled" },
+    { x: 180, y: 250, r: 30, what: "a plant leaf is missing" },
+  ]},
+];
+
+let level = 0, found = new Set(), score = 0, timeLeft = 90;
+let hintAt = null, flash = null, over = false, lastTick = 0;
+
+function drawScene(ox, variant) {
+  // wall and floor
+  ctx.fillStyle = variant ? "#f2dfc0" : "#f7ead2";
+  ctx.fillRect(ox, 0, PANEL_W, PANEL_H);
+  ctx.fillStyle = "#c99a63";
+  ctx.fillRect(ox, 470, PANEL_W, 90);
+  ctx.strokeStyle = "#b4834f";
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath(); ctx.moveTo(ox, 485 + i * 15);
+    ctx.lineTo(ox + PANEL_W, 485 + i * 15); ctx.stroke();
+  }
+  // window with night sky
+  ctx.fillStyle = "#33415e";
+  ctx.fillRect(ox + 322, 48, 104, 110);
+  ctx.strokeStyle = "#8a5a33"; ctx.lineWidth = 7;
+  ctx.strokeRect(ox + 322, 48, 104, 110);
+  ctx.beginPath(); ctx.moveTo(ox + 374, 48); ctx.lineTo(ox + 374, 158);
+  ctx.moveTo(ox + 322, 103); ctx.lineTo(ox + 426, 103); ctx.stroke();
+  ctx.fillStyle = "#ffe9a8";
+  star(ox + 348, 76, 6); star(ox + 402, 128, 5);
+  if (variant) star(ox + 372, 96, 9);
+  if (variant && level === 1) star(ox + 392, 84, 6);
+  // clock
+  ctx.fillStyle = "#fff8ea";
+  ctx.beginPath(); ctx.arc(ox + 128, 118, 42, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#8a5a33"; ctx.lineWidth = 6; ctx.stroke();
+  ctx.strokeStyle = "#3a2a1a"; ctx.lineWidth = 5;
+  hand(ox + 128, 118, -0.9, 24);
+  if (!variant) hand(ox + 128, 118, 0.7, 34);
+  if (variant && level === 1) hand(ox + 128, 118, -2.4, 34);
+  // picture frame
+  ctx.fillStyle = "#8a5a33"; ctx.fillRect(ox + 452, 96, 92, 108);
+  ctx.fillStyle = variant ? "#33415e" : "#bcd7a8";
+  ctx.fillRect(ox + 460, 104, 76, 92);
+  if (variant) {
+    ctx.fillStyle = "#ffe9a8";
+    ctx.beginPath(); ctx.arc(ox + 492, 138, 20, 0, 7); ctx.fill();
+    ctx.fillStyle = "#33415e";
+    ctx.beginPath(); ctx.arc(ox + 503, 130, 17, 0, 7); ctx.fill();
+    if (level === 1) { ctx.fillStyle = "#ffe9a8";
+      ctx.beginPath(); ctx.arc(ox + 470, 176, 9, 0, 7); ctx.fill(); }
+  } else {
+    ctx.fillStyle = "#7fae5c";
+    ctx.beginPath(); ctx.moveTo(ox + 460, 196); ctx.lineTo(ox + 498, 140);
+    ctx.lineTo(ox + 536, 196); ctx.fill();
+    ctx.fillStyle = "#ffd76e";
+    ctx.beginPath(); ctx.arc(ox + 516, 124, 12, 0, 7); ctx.fill();
+  }
+  // plant
+  ctx.fillStyle = "#a85b3a";
+  ctx.beginPath(); ctx.moveTo(ox + 158, 300); ctx.lineTo(ox + 202, 300);
+  ctx.lineTo(ox + 194, 344); ctx.lineTo(ox + 166, 344); ctx.fill();
+  ctx.strokeStyle = "#4e7d3a"; ctx.lineWidth = 6;
+  const leaves = (variant && level === 1) ? 4 : 5;
+  for (let i = 0; i < leaves; i++) {
+    const a = -Math.PI / 2 + (i - 2) * 0.45;
+    ctx.beginPath(); ctx.moveTo(ox + 180, 300);
+    ctx.quadraticCurveTo(ox + 180 + Math.cos(a) * 34, 300 + Math.sin(a) * 40,
+                         ox + 180 + Math.cos(a) * 52, 300 + Math.sin(a) * 62);
+    ctx.stroke();
+  }
+  // sofa
+  ctx.fillStyle = "#9c4f43";
+  roundRect(ox + 180, 330, 300, 96, 22); ctx.fill();
+  ctx.fillStyle = "#b25a4c";
+  roundRect(ox + 196, 306, 128, 62, 18); ctx.fill();
+  roundRect(ox + 336, 306, 128, 62, 18); ctx.fill();
+  ctx.fillStyle = "#8a4438";
+  roundRect(ox + 168, 352, 40, 84, 16); ctx.fill();
+  roundRect(ox + 452, 352, 40, 84, 16); ctx.fill();
+  // cat on the sofa
+  const cat = variant ? (level === 1 ? "#e8e2d4" : "#5a5a66") : "#e08a3c";
+  ctx.fillStyle = cat;
+  ctx.beginPath(); ctx.ellipse(ox + 300, 344, 44, 24, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(ox + 262, 326, 19, 0, 7); ctx.fill();
+  triangle(ox + 250, 314, ox + 254, 296, ox + 264, 310);
+  triangle(ox + 266, 310, ox + 276, 296, ox + 278, 316);
+  ctx.strokeStyle = cat; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.moveTo(ox + 342, 344);
+  ctx.quadraticCurveTo(ox + 376, 330, ox + 372, 302); ctx.stroke();
+  ctx.fillStyle = "#3a2a1a";
+  ctx.beginPath(); ctx.arc(ox + 256, 324, 2.6, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(ox + 268, 324, 2.6, 0, 7); ctx.fill();
+  if (variant && level === 1) {
+    ctx.fillStyle = "#c0392b";
+    roundRect(ox + 244, 338, 38, 12, 6); ctx.fill();
+  }
+  // bookshelf
+  ctx.fillStyle = "#8a5a33"; ctx.fillRect(ox + 52, 376, 104, 104);
+  const bookCols = ["#c0392b", "#2e6da4", "#27ae60", "#8e44ad", "#d4ac0d"];
+  for (let i = 0; i < 5; i++) {
+    if (variant && level === 0 && i === 2) continue;
+    ctx.fillStyle = (variant && level === 1 && i === 0) ? "#2e6da4" : bookCols[i];
+    ctx.fillRect(ox + 62 + i * 18, 392, 14, 72);
+  }
+  ctx.fillStyle = "#6e4525"; ctx.fillRect(ox + 52, 470, 104, 10);
+  // lamp
+  ctx.strokeStyle = "#5a4632"; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(ox + 520, 470); ctx.lineTo(ox + 520, 402); ctx.stroke();
+  ctx.fillStyle = variant ? (level === 1 ? "#9a8f7a" : "#3f7d5a") : "#e8b84b";
+  ctx.beginPath(); ctx.moveTo(ox + 486, 402); ctx.lineTo(ox + 554, 402);
+  ctx.lineTo(ox + 538, 356); ctx.lineTo(ox + 502, 356); ctx.fill();
+  if (!variant || level === 0) {
+    ctx.fillStyle = "rgba(255,214,110,0.35)";
+    ctx.beginPath(); ctx.arc(ox + 520, 392, 52, 0, 7); ctx.fill();
+  }
+  // side table with teapot
+  ctx.fillStyle = "#8a5a33"; ctx.fillRect(ox + 196, 492, 92, 10);
+  ctx.fillRect(ox + 206, 502, 8, 44); ctx.fillRect(ox + 270, 502, 8, 44);
+  ctx.fillStyle = variant && level === 1 ? "#7d8a99" : "#4a7d8c";
+  ctx.beginPath(); ctx.ellipse(ox + 238, 474, 30, 20, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(ox + 238, 452, 7, 0, 7); ctx.fill();
+  ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(ox + 266, 468); ctx.lineTo(ox + 288, 452); ctx.stroke();
+  if (!variant) {
+    ctx.strokeStyle = "rgba(120,120,120,0.8)"; ctx.lineWidth = 4;
+    for (const dx of [-8, 4]) {
+      ctx.beginPath(); ctx.moveTo(ox + 238 + dx, 440);
+      ctx.quadraticCurveTo(ox + 230 + dx, 424, ox + 240 + dx, 408); ctx.stroke();
+    }
+  }
+  // rug
+  ctx.fillStyle = "#7d4a5e";
+  ctx.beginPath(); ctx.ellipse(ox + 320, 522, 170, 26, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#96617a";
+  ctx.beginPath(); ctx.ellipse(ox + 320, 522, 120, 17, 0, 0, 7); ctx.fill();
+}
+
+function star(x, y, r) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const rad = i % 2 ? r * 0.45 : r;
+    const px = x + Math.cos(a) * rad, py = y + Math.sin(a) * rad;
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  }
+  ctx.closePath(); ctx.fill();
+}
+function hand(x, y, a, len) {
+  ctx.beginPath(); ctx.moveTo(x, y);
+  ctx.lineTo(x + Math.sin(a) * len, y - Math.cos(a) * len); ctx.stroke();
+}
+function triangle(x1, y1, x2, y2, x3, y3) {
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+  ctx.lineTo(x3, y3); ctx.fill();
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function render() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  drawScene(0, false);
+  drawScene(PANEL_W + GAP, true);
+  // divider
+  ctx.fillStyle = "#2b2118";
+  ctx.fillRect(PANEL_W, 0, GAP, PANEL_H);
+  ctx.fillStyle = "#ffcf7d";
+  ctx.font = "bold 26px Georgia";
+  ctx.textAlign = "center";
+  ctx.save();
+  ctx.translate(PANEL_W + GAP / 2, PANEL_H / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("spot the difference", 0, 9);
+  ctx.restore();
+  // found markers on both panels
+  const diffs = LEVELS[level].diffs;
+  found.forEach((i) => {
+    const d = diffs[i];
+    for (const ox of [0, PANEL_W + GAP]) {
+      ctx.strokeStyle = "#e33f2e"; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.arc(ox + d.x, d.y, d.r, 0, 7); ctx.stroke();
+      ctx.fillStyle = "#e33f2e";
+      ctx.font = "bold 20px Georgia";
+      ctx.fillText("✓", ox + d.x + d.r - 4, d.y - d.r + 14);
+    }
+  });
+  if (hintAt !== null) {
+    const d = diffs[hintAt];
+    for (const ox of [0, PANEL_W + GAP]) {
+      ctx.strokeStyle = "rgba(46,160,90,0.9)"; ctx.lineWidth = 4;
+      ctx.setLineDash([8, 7]);
+      ctx.beginPath(); ctx.arc(ox + d.x, d.y, d.r + 14, 0, 7); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+  if (flash) {
+    ctx.strokeStyle = "rgba(227,63,46,0.85)"; ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(flash.x - 14, flash.y - 14); ctx.lineTo(flash.x + 14, flash.y + 14);
+    ctx.moveTo(flash.x + 14, flash.y - 14); ctx.lineTo(flash.x - 14, flash.y + 14);
+    ctx.stroke();
+  }
+  if (over) {
+    ctx.fillStyle = "rgba(43,33,24,0.72)";
+    ctx.fillRect(0, 0, cv.width, PANEL_H);
+    ctx.fillStyle = "#ffcf7d";
+    ctx.font = "bold 54px Georgia";
+    ctx.fillText(found.size === diffs.length ? "Level complete!" : "Time's up!",
+                 cv.width / 2, 250);
+    ctx.font = "26px Georgia";
+    ctx.fillStyle = "#f3e5cf";
+    ctx.fillText(`Found ${found.size} of ${diffs.length} · Score ${score}`,
+                 cv.width / 2, 300);
+    ctx.fillText("Press N for the next level, R to retry.", cv.width / 2, 342);
+  }
+  syncHud();
+}
+
+function syncHud() {
+  const total = LEVELS[level].diffs.length;
+  document.getElementById("level").textContent = level + 1;
+  document.getElementById("found").textContent = found.size;
+  document.getElementById("total").textContent = total;
+  document.getElementById("left").textContent = total - found.size;
+  document.getElementById("time").textContent = Math.max(0, Math.ceil(timeLeft));
+  document.getElementById("score").textContent = score;
+}
+function say(text) { document.getElementById("msg").textContent = text; }
+
+function startLevel(n) {
+  level = ((n % LEVELS.length) + LEVELS.length) % LEVELS.length;
+  found = new Set(); hintAt = null; flash = null; over = false;
+  timeLeft = LEVELS[level].time;
+  say(`Level ${level + 1}: ${LEVELS[level].name}. ` +
+      `${LEVELS[level].diffs.length} differences hide in the right picture.`);
+  render();
+}
+
+cv.addEventListener("click", (ev) => {
+  if (over) return;
+  const rect = cv.getBoundingClientRect();
+  const x = (ev.clientX - rect.left) * cv.width / rect.width;
+  const y = (ev.clientY - rect.top) * cv.height / rect.height;
+  const px = x > PANEL_W + GAP ? x - PANEL_W - GAP : x;
+  if (px > PANEL_W) return;
+  const diffs = LEVELS[level].diffs;
+  for (let i = 0; i < diffs.length; i++) {
+    const d = diffs[i];
+    if (!found.has(i) && Math.hypot(px - d.x, y - d.y) <= d.r + 8) {
+      found.add(i); hintAt = null; flash = null;
+      score += 100 + Math.ceil(timeLeft);
+      say(`Found it: ${d.what}. ${diffs.length - found.size} to go.`);
+      if (found.size === diffs.length) { over = true; score += Math.ceil(timeLeft) * 5; }
+      render();
+      return;
+    }
+  }
+  flash = { x, y };
+  timeLeft = Math.max(0, timeLeft - 5);
+  say("Not there — five seconds melt away. Look again, slowly.");
+  render();
+  setTimeout(() => { flash = null; render(); }, 650);
+});
+
+function hint() {
+  const diffs = LEVELS[level].diffs;
+  const rest = diffs.map((d, i) => i).filter((i) => !found.has(i));
+  if (!rest.length || over) return;
+  hintAt = rest[0];
+  score = Math.max(0, score - 40);
+  say("A green ring breathes around one hiding place. −40 points.");
+  render();
+}
+document.getElementById("hintBtn").addEventListener("click", hint);
+document.getElementById("restartBtn").addEventListener("click", () => startLevel(level));
+document.getElementById("nextBtn").addEventListener("click", () => startLevel(level + 1));
+addEventListener("keydown", (ev) => {
+  const k = ev.key.toLowerCase();
+  if (k === "h") hint();
+  else if (k === "r") startLevel(level);
+  else if (k === "n") startLevel(level + 1);
+});
+
+function tick(ts) {
+  if (!over && !shot) {
+    if (lastTick) timeLeft -= (ts - lastTick) / 1000;
+    if (timeLeft <= 0) { timeLeft = 0; over = true; say("Time's up — the cat keeps its secrets."); }
+    render();
+  }
+  lastTick = ts;
+  requestAnimationFrame(tick);
+}
+
+// Screenshot poses: ?shot=play|hint|end freeze a readable board.
+startLevel(0);
+if (shot === "play" || shot === "hint" || shot === "end") {
+  found = new Set([0, 2, 4]);
+  score = 640; timeLeft = 57;
+  if (shot === "hint") hintAt = 1;
+  if (shot === "end") { found = new Set(LEVELS[0].diffs.map((d, i) => i)); over = true; score = 1185; }
+  say(shot === "end" ? "Every difference found. The cat approves."
+      : "Three found, four still hiding. The cat is not telling.");
+  render();
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
